@@ -18,6 +18,21 @@ function toOvers(legalBalls) {
   return `${overs}.${balls}`;
 }
 
+function sanitizeText(v, max = 120) {
+  return String(v || '').trim().slice(0, max);
+}
+
+function normalizePlayerPayload(body) {
+  const name = sanitizeText(body.name, 60);
+  const role = sanitizeText(body.role, 40) || null;
+  const battingStyle = sanitizeText(body.battingStyle, 40) || null;
+  const bowlingStyle = sanitizeText(body.bowlingStyle, 40) || null;
+  const notes = sanitizeText(body.notes, 300) || null;
+  const contact = sanitizeText(body.contact, 120) || null;
+
+  return { name, role, battingStyle, bowlingStyle, notes, contact };
+}
+
 async function getMatchScore(matchId) {
   const score = await get(
     `SELECT
@@ -58,7 +73,12 @@ async function getBatsmanStats(matchId, playerId) {
   };
 }
 
-app.get('/api/teams', async (req, res, next) => {
+async function isPlayerInTeam(playerId, teamId) {
+  const row = await get('SELECT 1 FROM team_players WHERE team_id = ? AND player_id = ?', [teamId, playerId]);
+  return Boolean(row);
+}
+
+app.get('/api/teams', async (_req, res, next) => {
   try {
     const teams = await all('SELECT id, name, created_at FROM teams ORDER BY name ASC');
     res.json(teams);
@@ -69,7 +89,7 @@ app.get('/api/teams', async (req, res, next) => {
 
 app.post('/api/teams', async (req, res, next) => {
   try {
-    const name = String(req.body.name || '').trim();
+    const name = sanitizeText(req.body.name, 60);
     if (!name) return badRequest(res, 'Team name is required');
 
     const result = await run('INSERT INTO teams(name) VALUES (?)', [name]);
@@ -81,14 +101,11 @@ app.post('/api/teams', async (req, res, next) => {
   }
 });
 
-app.get('/api/players', async (req, res, next) => {
+app.get('/api/players/master', async (_req, res, next) => {
   try {
-    const teamId = Number(req.query.teamId || 0);
-    if (!teamId) return badRequest(res, 'teamId query parameter is required');
-
     const players = await all(
-      'SELECT id, team_id, name, created_at FROM players WHERE team_id = ? ORDER BY name ASC',
-      [teamId]
+      `SELECT id, name, role, batting_style, bowling_style, notes, contact, created_at
+       FROM players ORDER BY name ASC`
     );
     res.json(players);
   } catch (e) {
@@ -96,22 +113,139 @@ app.get('/api/players', async (req, res, next) => {
   }
 });
 
+app.post('/api/players/master', async (req, res, next) => {
+  try {
+    const payload = normalizePlayerPayload(req.body);
+    if (!payload.name) return badRequest(res, 'Player name is required');
+
+    const result = await run(
+      `INSERT INTO players(name, role, batting_style, bowling_style, notes, contact)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [payload.name, payload.role, payload.battingStyle, payload.bowlingStyle, payload.notes, payload.contact]
+    );
+
+    const player = await get(
+      `SELECT id, name, role, batting_style, bowling_style, notes, contact, created_at
+       FROM players WHERE id = ?`,
+      [result.id]
+    );
+    res.status(201).json(player);
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.put('/api/players/master/:id', async (req, res, next) => {
+  try {
+    const playerId = Number(req.params.id);
+    if (!playerId) return badRequest(res, 'Invalid player id');
+
+    const exists = await get('SELECT id FROM players WHERE id = ?', [playerId]);
+    if (!exists) return res.status(404).json({ error: 'Player not found' });
+
+    const payload = normalizePlayerPayload(req.body);
+    if (!payload.name) return badRequest(res, 'Player name is required');
+
+    await run(
+      `UPDATE players
+       SET name = ?, role = ?, batting_style = ?, bowling_style = ?, notes = ?, contact = ?
+       WHERE id = ?`,
+      [payload.name, payload.role, payload.battingStyle, payload.bowlingStyle, payload.notes, payload.contact, playerId]
+    );
+
+    const player = await get(
+      `SELECT id, name, role, batting_style, bowling_style, notes, contact, created_at
+       FROM players WHERE id = ?`,
+      [playerId]
+    );
+    res.json(player);
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Backward compatible endpoint: team players list
+app.get('/api/players', async (req, res, next) => {
+  try {
+    const teamId = Number(req.query.teamId || 0);
+    if (!teamId) return badRequest(res, 'teamId query parameter is required');
+
+    const players = await all(
+      `SELECT p.id, p.name, p.role, p.batting_style, p.bowling_style, p.notes, p.contact, p.created_at,
+              ? AS team_id
+       FROM team_players tp
+       JOIN players p ON p.id = tp.player_id
+       WHERE tp.team_id = ?
+       ORDER BY p.name ASC`,
+      [teamId, teamId]
+    );
+    res.json(players);
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Backward compatible endpoint: create player + assign to team
 app.post('/api/players', async (req, res, next) => {
   try {
     const teamId = Number(req.body.teamId);
-    const name = String(req.body.name || '').trim();
-
     if (!teamId) return badRequest(res, 'Valid teamId is required');
-    if (!name) return badRequest(res, 'Player name is required');
 
     const team = await get('SELECT id FROM teams WHERE id = ?', [teamId]);
     if (!team) return badRequest(res, 'Team not found');
 
-    const result = await run('INSERT INTO players(team_id, name) VALUES (?, ?)', [teamId, name]);
-    const player = await get('SELECT id, team_id, name, created_at FROM players WHERE id = ?', [result.id]);
-    res.status(201).json(player);
+    const payload = normalizePlayerPayload(req.body);
+    if (!payload.name) return badRequest(res, 'Player name is required');
+
+    const created = await run(
+      `INSERT INTO players(name, role, batting_style, bowling_style, notes, contact)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [payload.name, payload.role, payload.battingStyle, payload.bowlingStyle, payload.notes, payload.contact]
+    );
+
+    await run('INSERT OR IGNORE INTO team_players(team_id, player_id) VALUES (?, ?)', [teamId, created.id]);
+
+    const player = await get(
+      `SELECT id, name, role, batting_style, bowling_style, notes, contact, created_at
+       FROM players WHERE id = ?`,
+      [created.id]
+    );
+    res.status(201).json({ ...player, team_id: teamId });
   } catch (e) {
-    if (String(e.message).includes('UNIQUE')) return badRequest(res, 'Player already exists in this team');
+    next(e);
+  }
+});
+
+app.post('/api/teams/:id/players', async (req, res, next) => {
+  try {
+    const teamId = Number(req.params.id);
+    const playerId = Number(req.body.playerId);
+    if (!teamId || !playerId) return badRequest(res, 'Valid teamId and playerId are required');
+
+    const [team, player] = await Promise.all([
+      get('SELECT id FROM teams WHERE id = ?', [teamId]),
+      get('SELECT id FROM players WHERE id = ?', [playerId]),
+    ]);
+
+    if (!team) return badRequest(res, 'Team not found');
+    if (!player) return badRequest(res, 'Player not found');
+
+    await run('INSERT OR IGNORE INTO team_players(team_id, player_id) VALUES (?, ?)', [teamId, playerId]);
+    res.status(201).json({ ok: true });
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.delete('/api/teams/:id/players/:playerId', async (req, res, next) => {
+  try {
+    const teamId = Number(req.params.id);
+    const playerId = Number(req.params.playerId);
+    if (!teamId || !playerId) return badRequest(res, 'Invalid team/player id');
+
+    await run('DELETE FROM team_players WHERE team_id = ? AND player_id = ?', [teamId, playerId]);
+    res.json({ ok: true, message: 'Player unassigned from team. Master profile kept.' });
+  } catch (e) {
     next(e);
   }
 });
@@ -135,10 +269,23 @@ app.post('/api/matches', async (req, res, next) => {
     const teams = await all('SELECT id FROM teams WHERE id IN (?, ?)', [teamAId, teamBId]);
     if (teams.length !== 2) return badRequest(res, 'One or both teams do not exist');
 
+    if (strikerId && !(await isPlayerInTeam(strikerId, teamAId))) {
+      return badRequest(res, 'Striker must belong to Team A');
+    }
+    if (nonStrikerId && !(await isPlayerInTeam(nonStrikerId, teamAId))) {
+      return badRequest(res, 'Non-striker must belong to Team A');
+    }
+    if (bowlerId && !(await isPlayerInTeam(bowlerId, teamBId))) {
+      return badRequest(res, 'Bowler must belong to Team B');
+    }
+
     const result = await run(
-      `INSERT INTO matches(team_a_id, team_b_id, overs_limit, current_batsman_id, non_striker_id, current_bowler_id)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [teamAId, teamBId, oversLimit, strikerId, nonStrikerId, bowlerId]
+      `INSERT INTO matches(
+        team_a_id, team_b_id, overs_limit,
+        current_batsman_id, non_striker_id, current_bowler_id,
+        opening_striker_id, opening_non_striker_id, opening_bowler_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [teamAId, teamBId, oversLimit, strikerId, nonStrikerId, bowlerId, strikerId, nonStrikerId, bowlerId]
     );
 
     const match = await get('SELECT * FROM matches WHERE id = ?', [result.id]);
@@ -148,7 +295,7 @@ app.post('/api/matches', async (req, res, next) => {
   }
 });
 
-app.get('/api/matches', async (req, res, next) => {
+app.get('/api/matches', async (_req, res, next) => {
   try {
     const matches = await all(
       `SELECT m.id, m.overs_limit, m.status, m.created_at,
@@ -191,21 +338,39 @@ app.get('/api/matches/:id', async (req, res, next) => {
     const striker = await getBatsmanStats(matchId, match.current_batsman_id);
     const nonStriker = await getBatsmanStats(matchId, match.non_striker_id);
 
-    const balls = await all(
-      `SELECT b.*, p.name AS striker_name, bw.name AS bowler_name
-       FROM balls b
-       LEFT JOIN players p ON p.id = b.striker_id
-       LEFT JOIN players bw ON bw.id = b.bowler_id
-       WHERE b.match_id = ?
-       ORDER BY b.ball_number DESC
-       LIMIT 30`,
-      [matchId]
-    );
+    const [teamAPlayers, teamBPlayers, balls] = await Promise.all([
+      all(
+        `SELECT p.id, p.name, p.role, p.batting_style, p.bowling_style
+         FROM team_players tp JOIN players p ON p.id = tp.player_id
+         WHERE tp.team_id = ? ORDER BY p.name`,
+        [match.team_a_id]
+      ),
+      all(
+        `SELECT p.id, p.name, p.role, p.batting_style, p.bowling_style
+         FROM team_players tp JOIN players p ON p.id = tp.player_id
+         WHERE tp.team_id = ? ORDER BY p.name`,
+        [match.team_b_id]
+      ),
+      all(
+        `SELECT b.*, p.name AS striker_name, bw.name AS bowler_name
+         FROM balls b
+         LEFT JOIN players p ON p.id = b.striker_id
+         LEFT JOIN players bw ON bw.id = b.bowler_id
+         WHERE b.match_id = ?
+         ORDER BY b.ball_number DESC
+         LIMIT 30`,
+        [matchId]
+      ),
+    ]);
 
     res.json({
       match,
       score,
       currentBatsmen: { striker, nonStriker },
+      teams: {
+        battingPlayers: teamAPlayers,
+        bowlingPlayers: teamBPlayers,
+      },
       recentBalls: balls,
     });
   } catch (e) {
@@ -220,12 +385,13 @@ app.post('/api/matches/:id/balls', async (req, res, next) => {
 
     const match = await get('SELECT * FROM matches WHERE id = ?', [matchId]);
     if (!match) return res.status(404).json({ error: 'Match not found' });
+    if (match.status === 'COMPLETED') return badRequest(res, 'Match is already completed');
 
     const runs = Number(req.body.runs ?? 0);
     const isWicket = Boolean(req.body.isWicket);
     const extraType = req.body.extraType ? String(req.body.extraType) : null;
     const extraRuns = Number(req.body.extraRuns ?? 0);
-    const dismissalText = String(req.body.dismissalText || '').trim() || null;
+    const dismissalText = sanitizeText(req.body.dismissalText, 140) || null;
     const nextStrikerId = req.body.nextStrikerId ? Number(req.body.nextStrikerId) : null;
     const bowlerId = req.body.bowlerId ? Number(req.body.bowlerId) : match.current_bowler_id;
 
@@ -238,6 +404,9 @@ app.post('/api/matches/:id/balls', async (req, res, next) => {
     if (extraType && !['wide', 'no-ball'].includes(extraType)) {
       return badRequest(res, "extraType must be 'wide', 'no-ball', or empty");
     }
+    if (!match.current_batsman_id || !match.non_striker_id) {
+      return badRequest(res, 'Please set both striker and non-striker before scoring');
+    }
 
     const legalBall = extraType ? 0 : 1;
     const lastBall = await get('SELECT COALESCE(MAX(ball_number), 0) AS maxBall FROM balls WHERE match_id = ?', [
@@ -245,9 +414,34 @@ app.post('/api/matches/:id/balls', async (req, res, next) => {
     ]);
     const ballNumber = lastBall.maxBall + 1;
 
+    let striker = match.current_batsman_id;
+    let nonStriker = match.non_striker_id;
+
+    const totalRunsThisBall = runs + extraRuns;
+    if (totalRunsThisBall % 2 === 1) {
+      [striker, nonStriker] = [nonStriker, striker];
+    }
+
+    if (isWicket) {
+      striker = nextStrikerId || null;
+    }
+
+    const scoreBeforeStatus = await getMatchScore(matchId);
+    const legalBallsAfterThis = scoreBeforeStatus.legalBalls + (legalBall ? 1 : 0);
+    if (legalBall && legalBallsAfterThis % 6 === 0) {
+      [striker, nonStriker] = [nonStriker, striker];
+    }
+
+    const projectedWickets = scoreBeforeStatus.wickets + (isWicket ? 1 : 0);
+    const isInningsComplete = legalBallsAfterThis >= match.overs_limit * 6 || projectedWickets >= 10;
+
     await run(
-      `INSERT INTO balls(match_id, ball_number, striker_id, bowler_id, runs_off_bat, extra_type, extra_runs, is_wicket, dismissal_text, legal_ball)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO balls(
+        match_id, ball_number, striker_id, bowler_id, runs_off_bat, extra_type,
+        extra_runs, is_wicket, dismissal_text, legal_ball,
+        prev_striker_id, prev_non_striker_id, prev_bowler_id,
+        next_striker_id, next_non_striker_id, next_bowler_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         matchId,
         ballNumber,
@@ -259,31 +453,14 @@ app.post('/api/matches/:id/balls', async (req, res, next) => {
         isWicket ? 1 : 0,
         dismissalText,
         legalBall,
+        match.current_batsman_id,
+        match.non_striker_id,
+        match.current_bowler_id,
+        striker,
+        nonStriker,
+        bowlerId,
       ]
     );
-
-    let striker = match.current_batsman_id;
-    let nonStriker = match.non_striker_id;
-
-    const totalRunsThisBall = runs + extraRuns;
-    if (totalRunsThisBall % 2 === 1) {
-      [striker, nonStriker] = [nonStriker, striker];
-    }
-
-    if (isWicket) {
-      if (nextStrikerId) {
-        striker = nextStrikerId;
-      } else {
-        striker = null;
-      }
-    }
-
-    const score = await getMatchScore(matchId);
-    if (legalBall && score.legalBalls % 6 === 0) {
-      [striker, nonStriker] = [nonStriker, striker];
-    }
-
-    const isInningsComplete = score.legalBalls >= match.overs_limit * 6 || score.wickets >= 10;
 
     await run(
       `UPDATE matches
@@ -296,7 +473,93 @@ app.post('/api/matches/:id/balls', async (req, res, next) => {
     );
 
     const updated = await get('SELECT * FROM matches WHERE id = ?', [matchId]);
+    const score = await getMatchScore(matchId);
     res.status(201).json({ message: 'Ball recorded', match: updated, score });
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.post('/api/matches/:id/balls/undo', async (req, res, next) => {
+  try {
+    const matchId = Number(req.params.id);
+    if (!matchId) return badRequest(res, 'Invalid match id');
+
+    const match = await get('SELECT * FROM matches WHERE id = ?', [matchId]);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+
+    const lastBall = await get('SELECT * FROM balls WHERE match_id = ? ORDER BY ball_number DESC LIMIT 1', [matchId]);
+    if (!lastBall) return badRequest(res, 'No balls to undo');
+
+    await run('DELETE FROM balls WHERE id = ?', [lastBall.id]);
+
+    const scoreAfterUndo = await getMatchScore(matchId);
+    const status =
+      scoreAfterUndo.legalBalls >= match.overs_limit * 6 || scoreAfterUndo.wickets >= 10 ? 'COMPLETED' : 'LIVE';
+
+    await run(
+      `UPDATE matches
+       SET current_batsman_id = ?, non_striker_id = ?, current_bowler_id = ?, status = ?
+       WHERE id = ?`,
+      [lastBall.prev_striker_id, lastBall.prev_non_striker_id, lastBall.prev_bowler_id, status, matchId]
+    );
+
+    const updated = await get('SELECT * FROM matches WHERE id = ?', [matchId]);
+    res.json({ message: 'Last ball undone', match: updated, score: scoreAfterUndo });
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.get('/api/analytics', async (_req, res, next) => {
+  try {
+    const [teamTotals, playerBatting, recentMatches] = await Promise.all([
+      all(
+        `SELECT t.id AS team_id, t.name,
+                COALESCE(SUM(CASE WHEN m.id IS NOT NULL THEN 1 ELSE 0 END), 0) AS total_matches
+         FROM teams t
+         LEFT JOIN matches m ON m.team_a_id = t.id OR m.team_b_id = t.id
+         GROUP BY t.id, t.name
+         ORDER BY total_matches DESC, t.name ASC`
+      ),
+      all(
+        `SELECT p.id AS player_id, p.name,
+                COALESCE(SUM(b.runs_off_bat), 0) AS runs,
+                COALESCE(SUM(CASE WHEN b.legal_ball = 1 THEN 1 ELSE 0 END), 0) AS balls
+         FROM players p
+         LEFT JOIN balls b ON b.striker_id = p.id
+         GROUP BY p.id, p.name
+         HAVING runs > 0 OR balls > 0
+         ORDER BY runs DESC, balls ASC, p.name ASC`
+      ),
+      all(
+        `SELECT m.id, m.status, m.created_at, m.overs_limit,
+                ta.name AS team_a_name, tb.name AS team_b_name,
+                COALESCE(SUM(b.runs_off_bat + b.extra_runs), 0) AS total_runs,
+                COALESCE(SUM(CASE WHEN b.is_wicket = 1 THEN 1 ELSE 0 END), 0) AS wickets,
+                COALESCE(SUM(CASE WHEN b.legal_ball = 1 THEN 1 ELSE 0 END), 0) AS legal_balls
+         FROM matches m
+         JOIN teams ta ON ta.id = m.team_a_id
+         JOIN teams tb ON tb.id = m.team_b_id
+         LEFT JOIN balls b ON b.match_id = m.id
+         GROUP BY m.id
+         ORDER BY m.id DESC
+         LIMIT 8`
+      ),
+    ]);
+
+    const playerWithSR = playerBatting.map((p) => ({
+      ...p,
+      strikeRate: p.balls > 0 ? Number(((p.runs * 100) / p.balls).toFixed(2)) : null,
+    }));
+
+    const recent = recentMatches.map((m) => ({
+      ...m,
+      overs: toOvers(m.legal_balls),
+      summary: `${m.team_a_name} vs ${m.team_b_name} · ${m.total_runs}/${m.wickets} in ${toOvers(m.legal_balls)} overs`,
+    }));
+
+    res.json({ teamTotals, playerBatting: playerWithSR, recentMatches: recent });
   } catch (e) {
     next(e);
   }
