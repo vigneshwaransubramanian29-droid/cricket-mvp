@@ -1,7 +1,7 @@
 const path = require('path');
 const sqlite3 = require('sqlite3').verbose();
 
-const dbPath = path.join(__dirname, '..', 'data.sqlite');
+const dbPath = process.env.DB_PATH || path.join(__dirname, '..', 'data.sqlite');
 const db = new sqlite3.Database(dbPath);
 
 function run(sql, params = []) {
@@ -143,6 +143,22 @@ async function initDb() {
   await ensureColumn('balls', 'next_striker_id', 'next_striker_id INTEGER');
   await ensureColumn('balls', 'next_non_striker_id', 'next_non_striker_id INTEGER');
   await ensureColumn('balls', 'next_bowler_id', 'next_bowler_id INTEGER');
+  await ensureColumn('balls', 'client_event_id', 'client_event_id TEXT');
+
+  await run(`CREATE TABLE IF NOT EXISTS sync_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL,
+    client_event_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    request_json TEXT,
+    response_json TEXT,
+    error_text TEXT,
+    actor TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(match_id, client_event_id),
+    FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE
+  )`);
 
   await run(
     `UPDATE matches
@@ -150,6 +166,24 @@ async function initDb() {
          opening_non_striker_id = COALESCE(opening_non_striker_id, non_striker_id),
          opening_bowler_id = COALESCE(opening_bowler_id, current_bowler_id)`
   );
+
+  await run(`CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT,
+    actor TEXT,
+    actor_role TEXT,
+    action TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT,
+    payload_json TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+
+  await run('CREATE INDEX IF NOT EXISTS idx_balls_match ON balls(match_id)');
+  await run('CREATE INDEX IF NOT EXISTS idx_matches_status ON matches(status)');
+  await run('CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at DESC)');
+  await run('CREATE UNIQUE INDEX IF NOT EXISTS idx_balls_match_client_event ON balls(match_id, client_event_id) WHERE client_event_id IS NOT NULL');
+  await run('CREATE INDEX IF NOT EXISTS idx_sync_match_created ON sync_events(match_id, created_at DESC)');
 }
 
 

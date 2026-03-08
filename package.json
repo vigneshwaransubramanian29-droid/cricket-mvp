@@ -7,7 +7,7 @@
     "start": "node src/server.js",
     "seed": "node src/seed.js",
     "check": "node --check src/server.js",
-    "test": "npm run check"
+    "test": "npm run check && node --test test/*.test.js"
   },
   "keywords": [
     "cricket",
