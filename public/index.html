@@ -3,28 +3,84 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#060c18" />
+    <meta name="description" content="Enterprise cricket scoring platform — fast, offline-safe live scoring." />
     <title>Cricket MVP</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
+    <!-- Top navigation -->
     <header class="topbar">
-      <div class="brand-wrap" aria-label="Cricket MVP brand">
-        <span class="brand-mark" aria-hidden="true">CM</span>
-        <div>
-          <p class="kicker">Fast Scoring</p>
-          <h1>Cricket MVP</h1>
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">🏏</div>
+          <span>Cricket MVP</span>
+        </div>
+        <nav class="nav" aria-label="Primary navigation">
+          <a href="#/" class="nav-link" data-route="home">Dashboard</a>
+          <a href="#/teams" class="nav-link" data-route="teams">Teams</a>
+          <a href="#/matches" class="nav-link" data-route="matches">Matches</a>
+          <a href="#/analytics" class="nav-link" data-route="analytics">Analytics</a>
+        </nav>
+        <div class="nav-spacer"></div>
+        <div class="nav-actions">
+          <span id="sessionRolePill" class="role-pill" aria-live="polite">viewer</span>
+          <button class="icon-btn" id="settingsBtn" aria-label="Open settings" title="Settings">⚙</button>
         </div>
       </div>
-      <nav aria-label="Primary navigation">
-        <a href="#/">Home</a>
-        <a href="#/teams">Teams</a>
-        <a href="#/matches">Matches</a>
-        <a href="#/analytics">Analytics</a>
-      </nav>
     </header>
 
-    <main id="app" class="page-shell" tabindex="-1"></main>
-    <div id="toast" class="toast" aria-live="polite"></div>
+    <!-- Main content area -->
+    <main id="app" tabindex="-1"></main>
+
+    <!-- Toast notification -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- Settings overlay -->
+    <div id="settingsOverlay" style="display:none;position:fixed;inset:0;background:rgba(6,12,24,.6);backdrop-filter:blur(4px);z-index:209" hidden></div>
+
+    <!-- Settings drawer -->
+    <aside id="settingsDrawer" role="dialog" aria-label="Settings" aria-modal="true"
+      style="position:fixed;top:0;right:0;bottom:0;width:360px;max-width:100vw;background:var(--bg-surface);border-left:1px solid var(--border);z-index:210;overflow-y:auto;transform:translateX(100%);transition:transform 300ms cubic-bezier(.4,0,.2,1)"
+      hidden>
+      <div style="padding:var(--sp-6)">
+        <div class="flex-between mb-6">
+          <h2 style="font-size:var(--text-lg);font-weight:700">Settings</h2>
+          <button class="icon-btn" id="closeSettingsBtn" aria-label="Close settings">✕</button>
+        </div>
+
+        <div class="card mb-4">
+          <div class="card-title">Auth Profile</div>
+          <div class="form-group">
+            <label class="form-label">Role</label>
+            <select class="form-control" id="drRoleSelect">
+              <option value="viewer">viewer — read only</option>
+              <option value="scorer">scorer — can score</option>
+              <option value="admin">admin — full access</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Your Name</label>
+            <input class="form-control" id="drActorInput" placeholder="e.g. John Smith" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">API Key (optional)</label>
+            <input class="form-control" id="drKeyInput" type="password" placeholder="Leave empty if not required" />
+          </div>
+          <div class="form-footer">
+            <button class="btn btn-primary" id="saveAuthBtn">Save Profile</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Session Info</div>
+          <p id="drSessionInfo" class="text-muted text-sm" style="line-height:1.6">Not loaded yet.</p>
+        </div>
+      </div>
+    </aside>
 
     <script src="/app.js"></script>
   </body>

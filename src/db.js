@@ -38,6 +38,22 @@ async function ensureColumn(table, column, ddl) {
   }
 }
 
+/**
+ * Run an async function inside a SQLite BEGIN IMMEDIATE / COMMIT transaction.
+ * Rolls back automatically on error and re-throws.
+ */
+async function transaction(fn) {
+  await run('BEGIN IMMEDIATE');
+  try {
+    const result = await fn();
+    await run('COMMIT');
+    return result;
+  } catch (e) {
+    try { await run('ROLLBACK'); } catch {}
+    throw e;
+  }
+}
+
 async function initDb() {
   await run('PRAGMA foreign_keys = ON');
 
@@ -112,6 +128,13 @@ async function initDb() {
   await ensureColumn('matches', 'opening_striker_id', 'opening_striker_id INTEGER');
   await ensureColumn('matches', 'opening_non_striker_id', 'opening_non_striker_id INTEGER');
   await ensureColumn('matches', 'opening_bowler_id', 'opening_bowler_id INTEGER');
+  await ensureColumn('matches', 'match_type', "match_type TEXT DEFAULT 'T20'");
+  await ensureColumn('matches', 'venue', 'venue TEXT');
+  await ensureColumn('matches', 'toss_winner_id', 'toss_winner_id INTEGER');
+  await ensureColumn('matches', 'toss_decision', 'toss_decision TEXT');
+  await ensureColumn('matches', 'target_runs', 'target_runs INTEGER');
+  await ensureColumn('matches', 'description', 'description TEXT');
+  await run(`UPDATE matches SET match_type = 'T20' WHERE match_type IS NULL`);
 
   await run(`CREATE TABLE IF NOT EXISTS balls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -184,6 +207,57 @@ async function initDb() {
   await run('CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at DESC)');
   await run('CREATE UNIQUE INDEX IF NOT EXISTS idx_balls_match_client_event ON balls(match_id, client_event_id) WHERE client_event_id IS NOT NULL');
   await run('CREATE INDEX IF NOT EXISTS idx_sync_match_created ON sync_events(match_id, created_at DESC)');
+  await run('CREATE INDEX IF NOT EXISTS idx_players_name ON players(name)');
+  await run('CREATE INDEX IF NOT EXISTS idx_team_players_player ON team_players(player_id)');
+  await run('CREATE INDEX IF NOT EXISTS idx_balls_striker ON balls(striker_id)');
+  await run('CREATE INDEX IF NOT EXISTS idx_balls_bowler ON balls(bowler_id)');
+  await run('CREATE INDEX IF NOT EXISTS idx_balls_match_legal ON balls(match_id, legal_ball)');
+  await run('CREATE INDEX IF NOT EXISTS idx_matches_team_a ON matches(team_a_id)');
+  await run('CREATE INDEX IF NOT EXISTS idx_matches_team_b ON matches(team_b_id)');
+
+  // ── New columns on balls ──────────────────────────────────────────────────────
+  await ensureColumn('balls', 'over_number', 'over_number INTEGER');
+  await ensureColumn('balls', 'ball_in_over', 'ball_in_over INTEGER');
+  await ensureColumn('balls', 'innings', 'innings INTEGER DEFAULT 1');
+  await ensureColumn('balls', 'commentary', 'commentary TEXT');
+
+  // ── New columns on matches ────────────────────────────────────────────────────
+  await ensureColumn('matches', 'result_text', 'result_text TEXT');
+  await ensureColumn('matches', 'completed_at', 'completed_at DATETIME');
+
+  // ── New columns on players ────────────────────────────────────────────────────
+  await ensureColumn('players', 'avatar_initials', 'avatar_initials TEXT');
+
+  // ── Partnerships table ────────────────────────────────────────────────────────
+  await run(`CREATE TABLE IF NOT EXISTS partnerships (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL,
+    innings INTEGER NOT NULL DEFAULT 1,
+    wicket_number INTEGER NOT NULL,
+    bat1_id INTEGER,
+    bat2_id INTEGER,
+    runs INTEGER NOT NULL DEFAULT 0,
+    balls INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE
+  )`);
+  await run('CREATE INDEX IF NOT EXISTS idx_partnerships_match ON partnerships(match_id, innings, is_active)');
+
+  // ── Over summaries table ──────────────────────────────────────────────────────
+  await run(`CREATE TABLE IF NOT EXISTS over_summaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL,
+    innings INTEGER NOT NULL DEFAULT 1,
+    over_number INTEGER NOT NULL,
+    runs INTEGER NOT NULL DEFAULT 0,
+    wickets INTEGER NOT NULL DEFAULT 0,
+    legal_balls INTEGER NOT NULL DEFAULT 0,
+    extras INTEGER NOT NULL DEFAULT 0,
+    bowler_id INTEGER,
+    UNIQUE(match_id, innings, over_number),
+    FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE
+  )`);
+  await run('CREATE INDEX IF NOT EXISTS idx_over_summaries_match ON over_summaries(match_id, innings)');
 }
 
 
@@ -193,4 +267,5 @@ module.exports = {
   get,
   all,
   initDb,
+  transaction,
 };
