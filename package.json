@@ -1,24 +1,19 @@
 {
-  "name": "cricket-mvp",
+  "name": "agilysys-forum",
   "version": "1.0.0",
-  "description": "CricHeroes-like MVP with Express + SQLite + vanilla frontend",
-  "main": "src/server.js",
+  "description": "Agilysys Internal Team Forum - Collaboration & Innovation Platform",
+  "private": true,
   "scripts": {
-    "start": "node src/server.js",
-    "seed": "node src/seed.js",
-    "check": "node --check src/server.js",
-    "test": "npm run check && node --test test/*.test.js"
+    "start": "node server/index.js",
+    "seed": "node server/seed.js",
+    "dev": "node server/index.js",
+    "build": "cd client && npm run build",
+    "install:all": "npm install && cd client && npm install",
+    "test": "node --test test/*.test.js"
   },
-  "keywords": [
-    "cricket",
-    "express",
-    "sqlite"
-  ],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
   "dependencies": {
-    "express": "^5.2.1",
-    "sqlite3": "^5.1.7"
+    "express": "^5.1.0",
+    "sqlite3": "^5.1.7",
+    "cors": "^2.8.5"
   }
 }
